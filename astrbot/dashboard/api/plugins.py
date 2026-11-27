@@ -45,6 +45,7 @@ from astrbot.dashboard.services.plugin_page_service import (
     PluginPageServiceError,
 )
 from astrbot.dashboard.services.plugin_service import (
+    PLUGIN_DEFAULT_REGISTRY_URL,
     PLUGIN_OPERATION_FAILED_MESSAGE,
     PluginService,
     PluginServiceError,
@@ -353,7 +354,7 @@ async def _list_plugins(
             or request.query_params.get("plugin_id"),
             logo_token_resolver=service.get_plugin_logo_token,
             installed_at_resolver=service.get_plugin_installed_at,
-            discover_pages=page_service.discover_plugin_pages,
+            serialize_pages=page_service.serialize_plugin_pages,
         ),
         log_label="/api/plugin/get",
     )
@@ -631,7 +632,12 @@ async def list_plugin_sources(
     _auth: AuthContext = Depends(require_plugin_scope),
     service: PluginService = Depends(get_service),
 ):
-    return ok({"sources": await service.get_custom_sources()})
+    return ok(
+        {
+            "sources": await service.get_custom_sources(),
+            "default_registry_url": PLUGIN_DEFAULT_REGISTRY_URL,
+        }
+    )
 
 
 @router.post("/plugin-sources")

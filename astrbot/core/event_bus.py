@@ -23,6 +23,10 @@ from astrbot.core.platform.message_type import MessageType
 from .platform import AstrMessageEvent
 from .utils.active_event_registry import active_event_registry
 
+_MISSING_SCHEDULER_TRACE_ERROR = (
+    "Message discarded: no pipeline scheduler for the selected profile."
+)
+
 UNIQUE_SESSION_ID_BUILDERS: dict[str, Callable[[AstrMessageEvent], str | None]] = {
     "aiocqhttp": lambda e: f"{e.get_sender_id()}_{e.get_group_id()}",
     "slack": lambda e: f"{e.get_sender_id()}_{e.get_group_id()}",
@@ -58,18 +62,40 @@ class EventBus:
             if event.get_platform_id() in self.stopped_platforms:
                 event.trace.record("pipeline_end", status="cancelled")
                 continue
-            conf_info = self.astrbot_config_mgr.get_conf_info(event.unified_msg_origin)
+            original_umo = event.unified_msg_origin
+            conf_info = self.astrbot_config_mgr.get_conf_info(original_umo)
             conf_id = conf_info["id"]
-            conf_name = conf_info.get("name") or conf_id
-            with event.trace.context():
-                self._print_event(event, conf_name)
             scheduler = self.pipeline_scheduler_mapping.get(conf_id)
             if not scheduler:
                 logger.error(
                     f"PipelineScheduler not found for id: {conf_id}, event ignored."
                 )
+                event.trace.record(
+                    "pipeline_end", status="error", error=_MISSING_SCHEDULER_TRACE_ERROR
+                )
                 continue
             self._apply_session_isolation(event, scheduler.ctx.astrbot_config)
+            if event.unified_msg_origin != original_umo:
+                # Isolation changes the routing key. Match the scheduler to the
+                # same final UMO used by providers and other configuration readers.
+                conf_info = self.astrbot_config_mgr.get_conf_info(
+                    event.unified_msg_origin
+                )
+                conf_id = conf_info["id"]
+                scheduler = self.pipeline_scheduler_mapping.get(conf_id)
+                if not scheduler:
+                    logger.error(
+                        f"PipelineScheduler not found for id: {conf_id}, event ignored."
+                    )
+                    event.trace.record(
+                        "pipeline_end",
+                        status="error",
+                        error=_MISSING_SCHEDULER_TRACE_ERROR,
+                    )
+                    continue
+            conf_name = conf_info.get("name") or conf_id
+            with event.trace.context():
+                self._print_event(event, conf_name)
             task = asyncio.create_task(scheduler.execute(event))
             self._pending_tasks[task] = event
             task.add_done_callback(self._on_task_done)
